@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { supabase } from '@/src/lib/supabase';
 import { useAuth } from '@/src/context/AuthContext';
+import type { SparkAnalysisResult } from '@/src/services/openAiService';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -34,6 +35,9 @@ export interface UseDailySparkReturn {
     submitAnswer: (text: string) => Promise<void>;
     partnerId: string | null;
     error: string | null;
+    analysis: SparkAnalysisResult | null;
+    loadingAnalysis: boolean;
+    refetchAnalysis: () => Promise<void>;
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -55,7 +59,9 @@ export function useDailySpark(): UseDailySparkReturn {
     const [spark, setSpark] = useState<DailySpark | null>(null);
     const [myAnswer, setMyAnswer] = useState<SparkAnswer | null>(null);
     const [partnerAnswer, setPartnerAnswer] = useState<SparkAnswer | null>(null);
+    const [analysis, setAnalysis] = useState<SparkAnalysisResult | null>(null);
     const [loading, setLoading] = useState(true);
+    const [loadingAnalysis, setLoadingAnalysis] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [partnerId, setPartnerId] = useState<string | null>(null);
     const [spaceId, setSpaceId] = useState<string | null>(null);
@@ -107,6 +113,45 @@ export function useDailySpark(): UseDailySparkReturn {
         return null;
     }, []);
 
+    // ── Fetch analysis if exists ───────────────────────────────────────────────
+    const loadAnalysis = useCallback(async (sid: string | null = sparkIdRef.current) => {
+        if (!sid || !user) return;
+        const currentSpaceId = spaceIdRef.current;
+        if (!currentSpaceId) return;
+
+        setLoadingAnalysis(true);
+        try {
+            const { data, error: e } = await supabase
+                .from('daily_spark_analysis')
+                .select('semantic_alignment, vulnerability_level, ai_mirror_insight, action_item')
+                .eq('spark_id', sid)
+                .eq('couple_id', currentSpaceId)
+                .maybeSingle();
+
+            if (e) {
+                console.error('[useDailySpark] loadAnalysis error:', e.message);
+                return;
+            }
+
+            if (data) {
+                setAnalysis({
+                    metrics: {
+                        semantic_alignment: data.semantic_alignment,
+                        vulnerability_level: data.vulnerability_level,
+                    },
+                    ai_mirror_insight: data.ai_mirror_insight,
+                    action_item: data.action_item,
+                });
+            } else {
+                setAnalysis(null);
+            }
+        } catch (e) {
+            console.error('[useDailySpark] loadAnalysis exception:', e);
+        } finally {
+            setLoadingAnalysis(false);
+        }
+    }, [user]);
+
     // ── Load answers via direct query (fallback when RPC isn't set up) ─────────
     const loadAnswers = useCallback(async (sid: string | null = sparkIdRef.current) => {
         if (!sid || !user) return;
@@ -118,8 +163,15 @@ export function useDailySpark(): UseDailySparkReturn {
 
         if (!rpcError) {
             const rows = (rpcData ?? []) as SparkAnswer[];
-            setMyAnswer(rows.find((r) => r.user_id === user.id) ?? null);
-            setPartnerAnswer(rows.find((r) => r.user_id !== user.id) ?? null);
+            const myAns = rows.find((r) => r.user_id === user.id) ?? null;
+            const partnerAns = rows.find((r) => r.user_id !== user.id) ?? null;
+            setMyAnswer(myAns);
+            setPartnerAnswer(partnerAns);
+
+            // Fetch analysis if both answered
+            if (myAns && partnerAns) {
+                await loadAnalysis(sid);
+            }
             return;
         }
 
@@ -138,7 +190,7 @@ export function useDailySpark(): UseDailySparkReturn {
         const rows = (directData ?? []) as SparkAnswer[];
         setMyAnswer(rows.find((r) => r.user_id === user.id) ?? null);
         // Partner answer stays hidden until RPC is available
-    }, [user]);
+    }, [user, loadAnalysis]);
 
     // ── Initial load ──────────────────────────────────────────────────────────
     useEffect(() => {
@@ -165,24 +217,36 @@ export function useDailySpark(): UseDailySparkReturn {
             }
         })();
         return () => { cancelled = true; };
-    }, [user]);
+    }, [user, loadProfile, loadSpark, loadAnswers]);
 
     // ── Realtime subscription ─────────────────────────────────────────────────
     useEffect(() => {
         if (!user || !spaceId) return;
 
         const channel = supabase
-            .channel(`daily_answers:couple_id=eq.${spaceId}`)
+            .channel(`daily_updates:couple_id=eq.${spaceId}`)
             .on(
                 'postgres_changes',
                 {
-                    event: 'INSERT',
+                    event: '*',
                     schema: 'public',
                     table: 'daily_answers',
                     filter: `couple_id=eq.${spaceId}`,
                 },
                 (_payload) => {
                     loadAnswers();
+                }
+            )
+            .on(
+                'postgres_changes',
+                {
+                    event: '*',
+                    schema: 'public',
+                    table: 'daily_spark_analysis',
+                    filter: `couple_id=eq.${spaceId}`,
+                },
+                (_payload) => {
+                    loadAnalysis();
                 }
             )
             .subscribe((status) => {
@@ -192,7 +256,7 @@ export function useDailySpark(): UseDailySparkReturn {
         return () => {
             supabase.removeChannel(channel);
         };
-    }, [user, spaceId, loadAnswers]);
+    }, [user, spaceId, loadAnswers, loadAnalysis]);
 
     // ── Submit answer ──────────────────────────────────────────────────────────
     const submitAnswer = useCallback(
@@ -255,6 +319,12 @@ export function useDailySpark(): UseDailySparkReturn {
         sparkState = 'waiting';
     }
 
+    const refetchAnalysis = useCallback(async () => {
+        if (spark) {
+            await loadAnalysis(spark.id);
+        }
+    }, [spark, loadAnalysis]);
+
     return {
         spark,
         myAnswer,
@@ -265,5 +335,8 @@ export function useDailySpark(): UseDailySparkReturn {
         submitAnswer,
         partnerId,
         error,
+        analysis,
+        loadingAnalysis,
+        refetchAnalysis,
     };
 }

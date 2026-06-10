@@ -100,6 +100,9 @@ export default function RootGroupLayout() {
       <Tabs.Screen name="home" />
       <Tabs.Screen name="dates" />
       <Tabs.Screen name="memories" />
+      <Tabs.Screen
+        name="analysis"
+      />
     </Tabs>
   );
 }

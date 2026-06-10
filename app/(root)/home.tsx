@@ -38,6 +38,7 @@ import { WidgetSurpriseCard } from '@/src/components/home/WidgetSurpriseCard';
 import { StickyNoteModal } from '@/src/components/home/StickyNoteModal';
 import type { PartnerProfile } from '@/src/components/home/types';
 import { LinearGradient } from 'expo-linear-gradient';
+import { analyzeSparkAnswers } from '@/src/services/openAiService';
 
 export default function HomeScreen() {
   const { user } = useAuth();
@@ -58,7 +59,7 @@ export default function HomeScreen() {
 
   const { latestSurprise, partnerSurprise, sending: sendingSurprise, sendNote, sendPhoto, sendReaction } = useWidgetSurprise();
 
-  const { spark, myAnswer, partnerAnswer, sparkState, loading: loadingData, submitting, submitAnswer, error: sparkError } = useDailySpark();
+  const { spark, myAnswer, partnerAnswer, sparkState, loading: loadingData, submitting, submitAnswer, error: sparkError, analysis, loadingAnalysis, refetchAnalysis } = useDailySpark();
 
   const { incomingSession, acceptSession } = useActiveSession();
   const { streak, isLoading: loadingStreak } = useStreak();
@@ -114,11 +115,95 @@ export default function HomeScreen() {
     })();
   }, [user]);
 
+  const [analyzing, setAnalyzing] = useState(false);
+
   const handleSubmitAnswer = async () => {
     if (!draftAnswer.trim() || submitting) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     await submitAnswer(draftAnswer);
     setDraftAnswer('');
+  };
+
+  const handleAnalyze = async () => {
+    if (!spark || !myAnswer || !partnerAnswer || analyzing) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+
+    // If analysis already exists, navigate directly to it
+    if (analysis) {
+      router.push({
+        pathname: '/(root)/analysis',
+        params: {
+          resultJson: JSON.stringify(analysis),
+          question: spark.question_text,
+          partner1Name: myProfile?.display_name?.split(' ')[0] ?? 'You',
+          partner2Name: partner?.display_name?.split(' ')[0] ?? 'Partner',
+        },
+      });
+      return;
+    }
+
+    setAnalyzing(true);
+
+    // Navigate to analysis screen in loading mode immediately
+    router.push({
+      pathname: '/(root)/analysis',
+      params: {
+        question: spark.question_text,
+        partner1Name: myProfile?.display_name?.split(' ')[0] ?? 'You',
+        partner2Name: partner?.display_name?.split(' ')[0] ?? 'Partner',
+      },
+    });
+
+    try {
+      const result = await analyzeSparkAnswers({
+        question: spark.question_text,
+        partner1Name: myProfile?.display_name ?? 'You',
+        partner1Answer: myAnswer.answer_text,
+        partner2Name: partner?.display_name ?? 'Partner',
+        partner2Answer: partnerAnswer.answer_text,
+      });
+
+      // Save to daily_spark_analysis in the database
+      const spaceId = myProfile?.space_id || user?.id; // Fallback helper
+      const { data: profileData } = await supabase
+        .from('profiles')
+        .select('space_id')
+        .eq('id', user?.id)
+        .single();
+      const currentSpaceId = profileData?.space_id;
+
+      if (currentSpaceId) {
+        const { error: saveError } = await supabase
+          .from('daily_spark_analysis')
+          .insert({
+            spark_id: spark.id,
+            couple_id: currentSpaceId,
+            semantic_alignment: result.metrics.semantic_alignment,
+            vulnerability_level: result.metrics.vulnerability_level,
+            ai_mirror_insight: result.ai_mirror_insight,
+            action_item: result.action_item,
+          });
+
+        if (saveError) {
+          console.error('[HomeScreen] Save analysis error:', saveError.message);
+        } else {
+          // Trigger hook refetch to sync locally
+          await refetchAnalysis();
+        }
+      }
+
+      // Update the analysis screen with the result JSON
+      router.setParams({
+        resultJson: JSON.stringify(result),
+      });
+    } catch (err: any) {
+      console.error('[HomeScreen] AI Analysis error:', err);
+      router.setParams({
+        error: err?.message ?? 'Failed to complete relationship analysis.',
+      });
+    } finally {
+      setAnalyzing(false);
+    }
   };
 
   const showToast = (msg: string) => {
@@ -239,16 +324,22 @@ export default function HomeScreen() {
               submitting={submitting}
             />
 
-            <WidgetSurpriseCard
-              partnerSurprise={partnerSurprise}
-              latestSurprise={latestSurprise}
-              myUserId={user?.id}
-              partnerFirstName={partnerFirstName}
-              sendingSurprise={sendingSurprise}
-              onOpenNoteModal={() => setNoteModalVisible(true)}
-              handleWidgetPhoto={handleWidgetPhoto}
-              handleWidgetReaction={handleWidgetReaction}
-            />
+            {sparkState === 'revealed' && (
+              <Animated.View entering={FadeInDown.delay(200).springify()}>
+                <TouchableOpacity
+                  onPress={handleAnalyze}
+                  disabled={analyzing}
+                  activeOpacity={0.8}
+                  className="w-full flex-row items-center justify-center gap-2 rounded-[20px] bg-spark py-4 shadow-[0_0_15px_rgba(245,158,11,0.2)]"
+                >
+                  <Ionicons name={analysis ? "eye" : "sparkles"} size={18} color="#0F172A" />
+                  <Text className="text-[15px] font-bold text-midnight">
+                    {analyzing ? 'Analyzing...' : analysis ? 'View Daily Analysis' : 'Analyse with Spark AI'}
+                  </Text>
+                </TouchableOpacity>
+              </Animated.View>
+            )}
+
           </>
         ) : !loadingProfile ? (
           <Animated.View entering={FadeInDown.delay(300).springify()} className="items-center justify-center pt-8">
@@ -257,7 +348,7 @@ export default function HomeScreen() {
             </View>
             <Text className="text-glacier text-[22px] font-bold tracking-tight mb-2 text-center">Your Space Awaits</Text>
             <Text className="text-slate-muted text-[15px] text-center leading-[22px] px-6 mb-8">
-              Spark is designed for two. Connect with your partner to unlock the Daily Spark, Widget Surprises, and more.
+              Spark is designed for two. Connect with your partner to unlock the Daily Spark, Date Ideas and more.
             </Text>
             
             <TouchableOpacity 
