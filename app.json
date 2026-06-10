@@ -2,7 +2,7 @@
   "expo": {
     "name": "Spark",
     "slug": "my-expo-app",
-    "version": "1.0.0",
+    "version": "1.1.1",
     "scheme": "sparkapp",
     "web": {
       "favicon": "./assets/favicon.png"
@@ -40,6 +40,7 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.cankuslar.spark",
+      "buildNumber": "1.1.1",
       "appleTeamId": "K58P9S6K53",
       "googleServicesFile": "./ios/GoogleService-Info.plist",
       "entitlements": {
